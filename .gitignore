@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 *.csv
 .playwright/
+.bh_session.json
+bh_debug.png
