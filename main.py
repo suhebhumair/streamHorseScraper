@@ -6,9 +6,11 @@ Livestream Master Scraper - GUI & CLI Orchestrator.
 - Executes BloodHorse first so manual bot verification happens upfront.
 - Sequentially processes US Polo, ClipMyHorse, ProRodeo, Pololine, and Horse & Country.
 - Formats dates as full month names and aggregates output into a standardized CSV.
+- Thread-safe and Windows cp1252/Unicode safe.
 """
 
 import argparse
+import codecs
 import csv
 from datetime import date, datetime, timedelta
 import io
@@ -27,6 +29,20 @@ from scrapers.pololine import scrape_pololine
 from scrapers.prorodeo import scrape_prorodeo
 from scrapers.uspolo import scrape_uspolo
 
+# Force UTF-8 encoding across all standard console streams on Windows
+if sys.platform == "win32":
+    try:
+        if sys.stdout:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        if sys.stderr:
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(sys, "__stdout__") and sys.__stdout__:
+            sys.__stdout__.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(sys, "__stderr__") and sys.__stderr__:
+            sys.__stderr__.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 SCRAPER_ORDER = [
     ("bloodhorse", "BloodHorse (Racing)", scrape_bloodhorse),
     ("uspolo", "US Polo (Polo)", scrape_uspolo),
@@ -38,21 +54,42 @@ SCRAPER_ORDER = [
 
 
 class TextRedirector(io.StringIO):
-    """Redirects stdout / print() directly to the Tkinter terminal window."""
+    """Redirects stdout / print() safely to both the Tkinter UI and console."""
     def __init__(self, widget):
         super().__init__()
         self.widget = widget
 
     def write(self, str_val):
-        self.widget.after(0, self._append_text, str_val)
-        sys.__stdout__.write(str_val)
+        # 1. Update Tkinter UI on the main thread (Tkinter handles full UTF-8 natively)
+        try:
+            self.widget.after(0, self._append_text, str_val)
+        except Exception:
+            pass
+
+        # 2. Safely output to the underlying console without charmap/cp1252 crashes
+        try:
+            sys.__stdout__.write(str_val)
+            sys.__stdout__.flush()
+        except UnicodeEncodeError:
+            encoding = sys.__stdout__.encoding or "utf-8"
+            safe_text = str_val.encode(encoding, errors="replace").decode(encoding)
+            sys.__stdout__.write(safe_text)
+            sys.__stdout__.flush()
+        except Exception:
+            pass
 
     def _append_text(self, text):
-        self.widget.insert("end", text)
-        self.widget.see("end")
+        try:
+            self.widget.insert("end", text)
+            self.widget.see("end")
+        except Exception:
+            pass
 
     def flush(self):
-        sys.__stdout__.flush()
+        try:
+            sys.__stdout__.flush()
+        except Exception:
+            pass
 
 
 class ScraperApp(tk.Tk):
@@ -176,7 +213,7 @@ class ScraperApp(tk.Tk):
         csv_file = f"{tab_name.replace(' ', '_').replace('/', '-')}.csv"
 
         print("=" * 65)
-        print(f"[*] LIVESTREAM MASTER PIPELINE")
+        print("[*] LIVESTREAM MASTER PIPELINE")
         print(f"[*] Target Range: {window_start} -> {window_end} ({tab_name})")
         print("=" * 65)
         self.status_var.set(f"Scraping for {tab_name}...")
@@ -244,12 +281,16 @@ def run_cli_mode(anchor_date_str: str, custom_sites: str = "all"):
     csv_file = f"{tab_name.replace(' ', '_').replace('/', '-')}.csv"
 
     print("=" * 65)
-    print(f"[*] LIVESTREAM MASTER PIPELINE (CLI MODE)")
+    print("[*] LIVESTREAM MASTER PIPELINE (CLI MODE)")
     print(f"[*] Target Range: {window_start} -> {window_end} ({tab_name})")
     print("=" * 65)
 
     all_events = []
-    selected_keys = [s.strip().lower() for s in custom_sites.split(",")] if custom_sites != "all" else [k for k, _, _ in SCRAPER_ORDER]
+    selected_keys = (
+        [s.strip().lower() for s in custom_sites.split(",")]
+        if custom_sites != "all"
+        else [k for k, _, _ in SCRAPER_ORDER]
+    )
 
     for key, label, scraper_func in SCRAPER_ORDER:
         if key not in selected_keys:
