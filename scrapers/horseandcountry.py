@@ -16,7 +16,7 @@ from bs4 import BeautifulSoup
 import dateparser
 from playwright.sync_api import sync_playwright
 
-from schema import LivestreamEvent
+from schema import LivestreamEvent, normalize_location
 
 BASE_URL = "https://horseandcountry.tv"
 URL = f"{BASE_URL}/en-us/liveevents"
@@ -28,6 +28,88 @@ REQUEST_HEADERS = {
         "Chrome/124.0.0.0 Safari/537.36"
     )
 }
+
+COUNTRY_LIST = [
+    ("UK", "UK"), ("UNITED KINGDOM", "UK"), ("GREAT BRITAIN", "UK"),
+    ("CANADA", "Canada"), ("FRANCE", "France"), ("GERMANY", "Germany"),
+    ("USA", "USA"), ("UNITED STATES", "USA"), ("SPAIN", "Spain"),
+    ("ITALY", "Italy"), ("NETHERLANDS", "Netherlands"), ("AUSTRIA", "Austria"),
+    ("SWITZERLAND", "Switzerland"), ("BELGIUM", "Belgium"), ("IRELAND", "Ireland"),
+    ("AUSTRALIA", "Australia"), ("NEW ZEALAND", "New Zealand"), ("MALAYSIA", "Malaysia")
+]
+
+KNOWN_HC_VENUES = {
+    "THUNDERBIRD": ("Langley, BC", "Canada", "Jumping"),
+    "BLENHEIM": ("Blenheim, Oxfordshire", "UK", "Eventing"),
+    "ADDINGTON": ("Addington Equestrian, Buckinghamshire", "UK", "English"),
+    "STABLE VIEW": ("Stable View, Aiken, South Carolina", "USA", "Eventing"),
+    "OKTOBERFEST HORSE TRIALS": ("Stable View, Aiken, South Carolina", "USA", "Eventing"),
+    "ARENA UK": ("Arena UK", "UK", "Showing"),
+    "BSPS": ("Arena UK", "UK", "Showing"),
+    "CHANTILLY": ("Chantilly", "France", "Polo"),
+    "POLO FRENCH OPEN": ("Chantilly", "France", "Polo"),
+}
+
+
+def parse_hc_event_metadata(raw_title: str, default_disc: str = "English") -> Tuple[str, str, str, str]:
+    """Extracts clean title, city/state, country, and discipline from card titles."""
+    title = raw_title.strip()
+    city_state = ""
+    country = ""
+    discipline = default_disc or "English"
+
+    # 1. Check for Racing format: Racing from <City>[, <Country>]
+    racing_match = re.match(r"^Racing from\s+([^,]+)(?:,\s*([^,]+))?", title, flags=re.IGNORECASE)
+    if racing_match:
+        city = racing_match.group(1).strip()
+        c_raw = (racing_match.group(2) or "").strip()
+        discipline = "Racing"
+        city_state = city
+        if c_raw:
+            for c_name, c_std in COUNTRY_LIST:
+                if c_raw.upper() == c_name:
+                    country = c_std
+                    break
+            if not country:
+                country = c_raw
+        elif city.upper() in ("COLOGNE", "DORTMUND", "BERLIN", "MUNICH", "BADEN-BADEN"):
+            country = "Germany"
+        return title, city_state, country, discipline
+
+    # 2. Check known venues in title
+    title_u = title.upper()
+    for v_key, (v_city, v_country, v_disc) in KNOWN_HC_VENUES.items():
+        if v_key in title_u:
+            if not city_state:
+                city_state = v_city
+            if not country:
+                country = v_country
+            if discipline == "English" and v_disc:
+                discipline = v_disc
+
+    # 3. Strip trailing location parts from title if present
+    # e.g. "Thunderbird Show Park 2026 Harvest Celebration, British Columbia, Canada, Thunderbird Arena"
+    parts = [p.strip() for p in title.split(",") if p.strip()]
+    if len(parts) > 1:
+        country_found = None
+        for part in parts[1:]:
+            p_u = part.upper()
+            for c_name, c_std in COUNTRY_LIST:
+                if p_u == c_name:
+                    country_found = c_std
+                    break
+            if country_found:
+                break
+
+        if country_found:
+            country = country or country_found
+            title = parts[0]
+            if not city_state:
+                loc_parts = [p for p in parts[1:] if p.upper() not in [c[0] for c in COUNTRY_LIST]]
+                if loc_parts:
+                    city_state = ", ".join(loc_parts)
+
+    return title, city_state, country, discipline
 
 
 def _clean_text(text: str) -> str:
@@ -141,18 +223,21 @@ def scrape_horseandcountry(window_start: date, window_end: date) -> List[Livestr
                     # Overlap check: [start_d, end_d] intersects [window_start, window_end]
                     if (start_d <= window_end) and (end_d >= window_start):
                         seen_urls.add(event_url)
+                        clean_name, city_state, country, disc = parse_hc_event_metadata(name, discipline)
+                        city_state, country = normalize_location(city_state, country)
+
                         ev = LivestreamEvent(
-                            event_name=name,
+                            event_name=clean_name,
                             start_date=start_d,
                             end_date=end_d,
-                            city_state="",  # Blank for manual operator lookup
-                            country="",     # Blank for manual operator lookup
-                            discipline=discipline or "English",
+                            city_state=city_state,
+                            country=country,
+                            discipline=disc,
                             event_details=event_url,
                             source_site="Horse & Country",
                         )
                         events.append(ev)
-                        print(f"  [+] [Horse&Country] {ev.event_name} | {ev.format_dates()} ({discipline})")
+                        print(f"  [+] [Horse&Country] {ev.event_name} | {ev.format_dates()} ({city_state}, {country}) [{disc}]")
 
         except Exception as e:
             print(f"[Horse&Country] Error scraping live events: {e}")

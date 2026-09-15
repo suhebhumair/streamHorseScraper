@@ -16,7 +16,7 @@ import requests
 from bs4 import BeautifulSoup
 import dateparser
 
-from schema import LivestreamEvent
+from schema import LivestreamEvent, normalize_location
 
 BASE_URL = "https://www.pololine.tv"
 EVENTS_BASE_URL = f"{BASE_URL}/events/month"
@@ -27,6 +27,59 @@ HEADERS = {
         "Chrome/124.0.0.0 Safari/537.36"
     )
 }
+
+KNOWN_POLO_VENUES = {
+    "OPEN DE FRANCE": ("Chantilly", "France"),
+    "CHANTILLY": ("Chantilly", "France"),
+    "ROYAL PAHANG": ("Pahang", "Malaysia"),
+    "PAHANG": ("Pahang", "Malaysia"),
+    "SOTOGRANDE": ("Sotogrande", "Spain"),
+    "QUEEN'S CUP": ("Windsor", "UK"),
+    "QUEENS CUP": ("Windsor", "UK"),
+    "GOLD CUP": ("Midhurst", "UK"),
+    "COWDRAY": ("Midhurst", "UK"),
+    "CARTIER": ("Windsor", "UK"),
+    "PALERMO": ("Buenos Aires", "Argentina"),
+    "HURLINGHAM": ("Buenos Aires", "Argentina"),
+    "TORTUGAS": ("Buenos Aires", "Argentina"),
+    "ABIERTO ARGENTINO": ("Buenos Aires", "Argentina"),
+    "WELLINGTON": ("Wellington, FL", "USA"),
+    "US OPEN POLO": ("Wellington, FL", "USA"),
+}
+
+
+def _resolve_pololine_location(name: str, event_url: str, session: requests.Session) -> Tuple[str, str]:
+    """Resolves City and Country from tournament names or detail page metadata."""
+    text_to_check = f"{name} {event_url}".upper()
+    for key, (city, country) in KNOWN_POLO_VENUES.items():
+        if key in text_to_check:
+            return normalize_location(city, country)
+
+    try:
+        if event_url and event_url.startswith("http"):
+            res = session.get(event_url, headers=HEADERS, timeout=5)
+            if res.status_code == 200:
+                soup = BeautifulSoup(res.text, "html.parser")
+                import json
+                for script in soup.find_all("script", type="application/ld+json"):
+                    try:
+                        data = json.loads(script.string or "{}")
+                        items = data if isinstance(data, list) else [data]
+                        for item in items:
+                            loc_data = item.get("location", {})
+                            if isinstance(loc_data, dict):
+                                addr = loc_data.get("address", {})
+                                if isinstance(addr, dict):
+                                    city = addr.get("addressRegion") or addr.get("addressLocality") or ""
+                                    country = addr.get("addressCountry") or ""
+                                    if city or country:
+                                        return normalize_location(city, country)
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+    return "", ""
 
 
 def _clean_text(text: str) -> str:
@@ -109,18 +162,20 @@ def scrape_pololine(window_start: date, window_end: date) -> List[LivestreamEven
                         continue
                     seen.add(dedupe_key)
 
+                    city_state, country = _resolve_pololine_location(name, event_url, session)
+
                     ev = LivestreamEvent(
                         event_name=name,
                         start_date=cell_date,
                         end_date=cell_date,
-                        city_state="",
-                        country="",
+                        city_state=city_state,
+                        country=country,
                         discipline="Polo",
                         event_details=event_url,
                         source_site="Pololine",
                     )
                     events.append(ev)
-                    print(f"  [+] [Pololine] {ev.event_name} | {ev.format_dates()}")
+                    print(f"  [+] [Pololine] {ev.event_name} | {ev.format_dates()} ({city_state}, {country})")
 
         except Exception as e:
             print(f"[Pololine] Error querying month {yyyy_mm}: {e}")

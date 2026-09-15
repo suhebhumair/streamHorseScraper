@@ -14,7 +14,7 @@ from typing import List, Optional, Set, Tuple
 import requests
 from bs4 import BeautifulSoup
 
-from schema import CANADIAN_PROVINCES, LivestreamEvent
+from schema import CANADIAN_PROVINCES, LivestreamEvent, normalize_location
 
 BASE_URL = "https://www.uspolo.org"
 TOURNAMENTS_URL = f"{BASE_URL}/tournaments"
@@ -50,17 +50,17 @@ def _parse_location(card: BeautifulSoup) -> Tuple[str, str]:
     city_state = "USA"
 
     if "|" in raw_text:
-        location_part = raw_text.split("|", 1)[1]
-        cleaned = location_part.split("Goal level")[0].split("On-Demand")[0].strip()
-        cleaned = " ".join(cleaned.split())
-        city_state = cleaned or "USA"
+        cleaned = raw_text.split("Goal level")[0].split("On-Demand")[0].strip()
+        parts = [p.strip() for p in cleaned.split("|") if p.strip()]
+        if parts:
+            city_state = parts[-1]
+            city_state = " ".join(city_state.split()) or "USA"
 
-    # Fixed check (strict state/province token match):
-    import re
+    # Strict state/province token match:
     CA_PROV_PATTERN = r"\b(AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT|ALBERTA|BRITISH COLUMBIA|ONTARIO|QUEBEC|CALGARY)\b"
     country = "Canada" if re.search(CA_PROV_PATTERN, city_state.upper()) else "USA"
-    
-    return city_state, country
+
+    return normalize_location(city_state, country)
 
 
 def _parse_single_date(text: str, fallback_year: int) -> Optional[date]:

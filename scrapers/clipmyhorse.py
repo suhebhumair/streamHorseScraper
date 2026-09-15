@@ -16,7 +16,7 @@ import requests
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
-from schema import LivestreamEvent
+from schema import LivestreamEvent, normalize_location
 
 BASE_URL = "https://www.clipmyhorse.tv"
 REQUEST_HEADERS = {
@@ -64,12 +64,14 @@ def _clean_title(raw_title: str) -> str:
     t = re.sub(r"^Live Stream\s*[-–]\s*", "", raw_title, flags=re.IGNORECASE)
     t = re.sub(r"\s*[-–]\s*\d{4}\s*\|\s*Videos.*$", "", t, flags=re.IGNORECASE)
     t = re.sub(r"\s*\|\s*ClipMyHorse.*$", "", t, flags=re.IGNORECASE)
+    # Strip location prefixes such as "Williamsburg, MI (Traverse City) - "
+    t = re.sub(r"^[A-Za-z\s\.\,\(\)\-\'\"]+,\s*[A-Z]{2}(?:\s*\([^\)]+\))?\s*[-–]\s*", "", t)
     return _clean_text(t)
 
 
-def parse_location(raw_loc: str) -> Tuple[str, str]:
+def parse_location(raw_loc: str, event_title: str = "") -> Tuple[str, str]:
     if not raw_loc:
-        return "USA", "USA"
+        return normalize_location("USA", "USA", event_title)
     if " · " in raw_loc:
         parts = raw_loc.split(" · ")
         city_part = parts[-1].strip()
@@ -80,7 +82,20 @@ def parse_location(raw_loc: str) -> Tuple[str, str]:
         country_part = parts[0].strip()
     else:
         country_part, city_part = "USA", raw_loc.strip()
-    return (city_part or "USA"), COUNTRY_MAP.get(country_part, country_part)
+
+    country = COUNTRY_MAP.get(country_part, country_part)
+
+    # If city_part is itself a country name (e.g. "Argentina" listed instead of a city)
+    if city_part.title() in COUNTRY_MAP or city_part.upper() in ("ARGENTINA", "GERMANY", "FRANCE", "SPAIN"):
+        country = COUNTRY_MAP.get(city_part.title(), city_part.title())
+        city_part = ""
+
+    # Contextual city recovery from event title (e.g. Rosario)
+    if not city_part and ("ROSARIO" in event_title.upper() or "ESCONDIDA" in event_title.upper()):
+        city_part = "Rosario"
+        country = "Argentina"
+
+    return normalize_location(city_part or "USA", country, event_title)
 
 
 def determine_discipline(title: str) -> str:
@@ -245,6 +260,7 @@ def scrape_clipmyhorse(window_start: date, window_end: date) -> List[LivestreamE
 
     session = requests.Session()
     total = len(card_metadata)
+    seen_events: Set[Tuple[str, date, date]] = set()
 
     for idx, (event_url, data) in enumerate(sorted(card_metadata.items()), 1):
         c_title = data["title"]
@@ -264,8 +280,15 @@ def scrape_clipmyhorse(window_start: date, window_end: date) -> List[LivestreamE
 
         if (start_d <= window_end) and (end_d >= window_start):
             title = _clean_title(c_title) or "Equestrian Event"
+            
+            # Deduplicate multiple event IDs representing the exact same event
+            dedupe_key = (title.upper(), start_d, end_d)
+            if dedupe_key in seen_events:
+                continue
+            seen_events.add(dedupe_key)
+
             loc_str = detail_loc or c_loc
-            city_state, country = parse_location(loc_str)
+            city_state, country = parse_location(loc_str, title)
 
             ev = LivestreamEvent(
                 event_name=title,

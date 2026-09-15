@@ -236,12 +236,22 @@ class ScraperApp(tk.Tk):
             except Exception as e:
                 print(f"    [X] [{label}] Encountered error: {e}")
 
-        # Chronological Sort
-        all_events.sort(key=lambda ev: (ev.start_date, ev.end_date, ev.event_name))
+        # Deduplicate and sort chronologically
+        deduped_events = []
+        seen_event_keys = set()
+        for ev in all_events:
+            dedupe_key = (ev.event_name.upper(), ev.start_date, ev.end_date, ev.source_site)
+            if dedupe_key in seen_event_keys:
+                continue
+            seen_event_keys.add(dedupe_key)
+            deduped_events.append(ev)
+        all_events = deduped_events
 
-        # Write to master CSV
+        all_events.sort(key=lambda ev: (ev.start_date, ev.end_date, ev.event_name.upper()))
+
+        # Write to master CSV with standard minimal quoting matching actual sheet reference
         with open(csv_file, mode="w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, quoting=csv.QUOTE_ALL)
+            writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, quoting=csv.QUOTE_MINIMAL)
             writer.writeheader()
             for ev in all_events:
                 writer.writerow(ev.to_csv_row())
@@ -304,10 +314,21 @@ def run_cli_mode(anchor_date_str: str, custom_sites: str = "all"):
         except Exception as e:
             print(f"    [X] [{label}] Error: {e}")
 
-    all_events.sort(key=lambda ev: (ev.start_date, ev.end_date, ev.event_name))
+    # Deduplicate and sort chronologically
+    deduped_events = []
+    seen_event_keys = set()
+    for ev in all_events:
+        dedupe_key = (ev.event_name.upper(), ev.start_date, ev.end_date, ev.source_site)
+        if dedupe_key in seen_event_keys:
+            continue
+        seen_event_keys.add(dedupe_key)
+        deduped_events.append(ev)
+    all_events = deduped_events
+
+    all_events.sort(key=lambda ev: (ev.start_date, ev.end_date, ev.event_name.upper()))
 
     with open(csv_file, mode="w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, quoting=csv.QUOTE_ALL)
+        writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS, quoting=csv.QUOTE_MINIMAL)
         writer.writeheader()
         for ev in all_events:
             writer.writerow(ev.to_csv_row())

@@ -16,73 +16,162 @@ from bs4 import BeautifulSoup
 import dateparser
 from playwright.sync_api import sync_playwright
 
-from schema import LivestreamEvent
+from schema import LivestreamEvent, normalize_location
 
 BASE_URL = "https://www.bloodhorse.com"
 URL = f"{BASE_URL}/horse-racing/thoroughbred-racing/stakes-calendar"
 SESSION_FILE = ".bh_session.json"
 
 TRACK_DIRECTORY = {
-    "SARATOGA": ("Saratoga Springs, NY", "USA"),
-    "DEL MAR": ("Del Mar, CA", "USA"),
-    "KENTUCKY DOWNS": ("Franklin, KY", "USA"),
-    "COLONIAL DOWNS": ("New Kent, VA", "USA"),
-    "CANTERBURY PARK": ("Shakopee, MN", "USA"),
-    "CANTERBURY": ("Shakopee, MN", "USA"),
-    "MONMOUTH PARK": ("Oceanport, NJ", "USA"),
-    "MONMOUTH": ("Oceanport, NJ", "USA"),
-    "GULFSTREAM PARK": ("Hallandale Beach, FL", "USA"),
-    "GULFSTREAM": ("Hallandale Beach, FL", "USA"),
-    "EMERALD DOWNS": ("Auburn, WA", "USA"),
-    "EMERALD": ("Auburn, WA", "USA"),
-    "THISTLEDOWN": ("North Randall, OH", "USA"),
-    "EVANGELINE DOWNS": ("Opelousas, LA", "USA"),
-    "EVANGELINE": ("Opelousas, LA", "USA"),
-    "WOODBINE": ("Toronto, ON", "Canada"),
-    "HAYDOCK": ("Haydock", "UK"),
-    "KEMPTON PARK": ("Sunbury-on-Thames", "UK"),
-    "KEMPTON": ("Sunbury-on-Thames", "UK"),
-    "SEOUL": ("Seoul", "South Korea"),
-    "JAPAN RACING ASSOCIATION": ("Tokyo", "Japan"),
-    "JRA": ("Tokyo", "Japan"),
-    "TOKYO": ("Tokyo", "Japan"),
-    "CHURCHILL DOWNS": ("Louisville, KY", "USA"),
-    "CHURCHILL": ("Louisville, KY", "USA"),
+    # --- Official North American Racetracks (USA & Canada) ---
+    "AQUEDUCT RACETRACK": ("Ozone Park, NY", "USA"),
+    "AQUEDUCT": ("Ozone Park, NY", "USA"),
+    "AQU": ("Ozone Park, NY", "USA"),
+    "BELMONT AT THE BIG A": ("Ozone Park, NY", "USA"),
     "BELMONT PARK": ("Elmont, NY", "USA"),
     "BELMONT": ("Elmont, NY", "USA"),
     "BEL": ("Elmont, NY", "USA"),
-    "SANTA ANITA": ("Arcadia, CA", "USA"),
+    "ARAPAHOE PARK": ("Aurora, CO", "USA"),
+    "ARAPAHOE": ("Aurora, CO", "USA"),
+    "ASSINIBOIA DOWNS": ("Winnipeg, MB", "Canada"),
+    "ASSINIBOIA": ("Winnipeg, MB", "Canada"),
+    "BELTERRA PARK GAMING & ENTERTAINMENT CENTER": ("Cincinnati, OH", "USA"),
+    "BELTERRA PARK": ("Cincinnati, OH", "USA"),
+    "BELTERRA": ("Cincinnati, OH", "USA"),
+    "CANTERBURY PARK": ("Shakopee, MN", "USA"),
+    "CANTERBURY": ("Shakopee, MN", "USA"),
+    "CENTURY MILE RACETRACK AND CASINO": ("Edmonton, AB", "Canada"),
+    "CENTURY MILE": ("Edmonton, AB", "Canada"),
+    "CENTURY DOWNS RACETRACK AND CASINO": ("Rocky View County, AB", "Canada"),
+    "CENTURY DOWNS": ("Rocky View County, AB", "Canada"),
+    "CHURCHILL DOWNS": ("Louisville, KY", "USA"),
+    "CHURCHILL": ("Louisville, KY", "USA"),
+    "COLONIAL DOWNS": ("New Kent, VA", "USA"),
+    "COLONIAL": ("New Kent, VA", "USA"),
+    "DEL MAR": ("Del Mar, CA", "USA"),
+    "DELAWARE PARK": ("Wilmington, DE", "USA"),
+    "DELAWARE": ("Wilmington, DE", "USA"),
+    "DELTA DOWNS RACETRACK": ("Vinton, LA", "USA"),
+    "DELTA DOWNS": ("Vinton, LA", "USA"),
+    "DELTA": ("Vinton, LA", "USA"),
+    "ELLIS PARK": ("Henderson, KY", "USA"),
+    "ELLIS": ("Henderson, KY", "USA"),
+    "EMERALD DOWNS": ("Auburn, WA", "USA"),
+    "EMERALD": ("Auburn, WA", "USA"),
+    "EVANGELINE DOWNS": ("Opelousas, LA", "USA"),
+    "EVANGELINE": ("Opelousas, LA", "USA"),
+    "FAIR GROUNDS RACE COURSE & SLOTS": ("New Orleans, LA", "USA"),
+    "FAIR GROUNDS": ("New Orleans, LA", "USA"),
+    "FAIRGROUNDS": ("New Orleans, LA", "USA"),
+    "FAIRMOUNT PARK": ("Collinsville, IL", "USA"),
+    "FAIRMOUNT": ("Collinsville, IL", "USA"),
+    "FINGER LAKES": ("Farmington, NY", "USA"),
+    "FONNER PARK": ("Grand Island, NE", "USA"),
+    "FONNER": ("Grand Island, NE", "USA"),
+    "FORT ERIE": ("Fort Erie, ON", "Canada"),
+    "GULFSTREAM PARK": ("Hallandale Beach, FL", "USA"),
+    "GULFSTREAM": ("Hallandale Beach, FL", "USA"),
+    "HOLLYWOOD CASINO AT CHARLES TOWN RACES": ("Charles Town, WV", "USA"),
+    "CHARLES TOWN": ("Charles Town, WV", "USA"),
+    "HOLLYWOOD GAMING AT MAHONING VALLEY RACE COURSE": ("Youngstown, OH", "USA"),
+    "MAHONING VALLEY": ("Youngstown, OH", "USA"),
+    "MAHONING": ("Youngstown, OH", "USA"),
+    "HORSEMEN'S PARK": ("Omaha, NE", "USA"),
+    "HORSEMENS PARK": ("Omaha, NE", "USA"),
+    "HORSESHOE INDIANAPOLIS": ("Shelbyville, IN", "USA"),
+    "INDIANA GRAND": ("Shelbyville, IN", "USA"),
     "KEENELAND": ("Lexington, KY", "USA"),
-    "AQUEDUCT": ("Ozone Park, NY", "USA"),
-    "AQU": ("Ozone Park, NY", "USA"),
-    "PIMLICO": ("Baltimore, MD", "USA"),
+    "KENTUCKY DOWNS": ("Franklin, KY", "USA"),
     "LAUREL PARK": ("Laurel, MD", "USA"),
-    "OAKLAWN": ("Hot Springs, AR", "USA"),
+    "LAUREL": ("Laurel, MD", "USA"),
+    "LONE STAR PARK": ("Grand Prairie, TX", "USA"),
+    "LONE STAR": ("Grand Prairie, TX", "USA"),
+    "LOS ALAMITOS RACE COURSE": ("Los Alamitos, CA", "USA"),
     "LOS ALAMITOS": ("Los Alamitos, CA", "USA"),
     "LRC": ("Los Alamitos, CA", "USA"),
-    "GOLDEN GATE": ("Berkeley, CA", "USA"),
+    "LOUISIANA DOWNS": ("Bossier City, LA", "USA"),
+    "MONMOUTH PARK": ("Oceanport, NJ", "USA"),
+    "MONMOUTH": ("Oceanport, NJ", "USA"),
+    "MOUNTAINEER CASINO RACETRACK & RESORT": ("New Cumberland, WV", "USA"),
+    "MOUNTAINEER": ("New Cumberland, WV", "USA"),
+    "OAKLAWN PARK": ("Hot Springs, AR", "USA"),
+    "OAKLAWN": ("Hot Springs, AR", "USA"),
     "PARX RACING": ("Bensalem, PA", "USA"),
     "PARX": ("Bensalem, PA", "USA"),
+    "PENN NATIONAL RACE COURSE": ("Grantville, PA", "USA"),
     "PENN NATIONAL": ("Grantville, PA", "USA"),
-    "TAMPA BAY": ("Tampa, FL", "USA"),
-    "TURFWAY PARK": ("Florence, KY", "USA"),
-    "HAWTHORNE": ("Stickney, IL", "USA"),
-    "LONE STAR PARK": ("Grand Prairie, TX", "USA"),
-    "SAM HOUSTON": ("Houston, TX", "USA"),
-    "REMINGTON PARK": ("Oklahoma City, OK", "USA"),
-    "SUNLAND PARK": ("Sunland Park, NM", "USA"),
-    "CHARLES TOWN": ("Charles Town, WV", "USA"),
-    "MOUNTAINEER": ("New Cumberland, WV", "USA"),
-    "DELTA DOWNS": ("Vinton, LA", "USA"),
-    "LOUISIANA DOWNS": ("Bossier City, LA", "USA"),
-    "INDIANA GRAND": ("Shelbyville, IN", "USA"),
-    "HORSESHOE INDIANAPOLIS": ("Shelbyville, IN", "USA"),
-    "PRESQUE ISLE DOWNS": ("Erie, PA", "USA"),
-    "FINGER LAKES": ("Farmington, NY", "USA"),
+    "PIMLICO RACE COURSE": ("Baltimore, MD", "USA"),
+    "PIMLICO": ("Baltimore, MD", "USA"),
     "PRAIRIE MEADOWS": ("Altoona, IA", "USA"),
-    "BELTERRA PARK": ("Cincinnati, OH", "USA"),
-    "MAHONING VALLEY": ("Youngstown, OH", "USA"),
-    "ELLIS PARK": ("Henderson, KY", "USA"),
+    "PRESQUE ISLE DOWNS": ("Erie, PA", "USA"),
+    "PRESQUE ISLE": ("Erie, PA", "USA"),
+    "REMINGTON PARK": ("Oklahoma City, OK", "USA"),
+    "REMINGTON": ("Oklahoma City, OK", "USA"),
+    "SAM HOUSTON RACE PARK": ("Houston, TX", "USA"),
+    "SAM HOUSTON": ("Houston, TX", "USA"),
+    "SANTA ANITA PARK": ("Arcadia, CA", "USA"),
+    "SANTA ANITA": ("Arcadia, CA", "USA"),
+    "SARATOGA RACE COURSE": ("Saratoga Springs, NY", "USA"),
+    "SARATOGA": ("Saratoga Springs, NY", "USA"),
+    "SUNLAND PARK": ("Sunland Park, NM", "USA"),
+    "SUNLAND": ("Sunland Park, NM", "USA"),
+    "TAMPA BAY DOWNS": ("Tampa, FL", "USA"),
+    "TAMPA BAY": ("Tampa, FL", "USA"),
+    "THE DOWNS AT ALBUQUERQUE": ("Albuquerque, NM", "USA"),
+    "ALBUQUERQUE": ("Albuquerque, NM", "USA"),
+    "THISTLEDOWN": ("North Randall, OH", "USA"),
+    "TURF PARADISE": ("Phoenix, AZ", "USA"),
+    "TURFWAY PARK": ("Florence, KY", "USA"),
+    "TURFWAY": ("Florence, KY", "USA"),
+    "HAWTHORNE": ("Stickney, IL", "USA"),
+    "WILL ROGERS DOWNS": ("Claremore, OK", "USA"),
+    "WILL ROGERS": ("Claremore, OK", "USA"),
+    "WOODBINE": ("Toronto, ON", "Canada"),
+    "ZIA PARK": ("Hobbs, NM", "USA"),
+    "ZIA": ("Hobbs, NM", "USA"),
+    "GOLDEN GATE": ("Berkeley, CA", "USA"),
+    # --- Major UK Racetracks ---
+    "ASCOT": ("Ascot", "UK"),
+    "NEWMARKET": ("Newmarket", "UK"),
+    "YORK": ("York", "UK"),
+    "CHELTENHAM": ("Cheltenham", "UK"),
+    "AINTREE": ("Liverpool", "UK"),
+    "EPSOM DOWNS": ("Epsom", "UK"),
+    "EPSOM": ("Epsom", "UK"),
+    "GOODWOOD": ("Chichester", "UK"),
+    "DONCASTER": ("Doncaster", "UK"),
+    "SANDOWN PARK": ("Esher", "UK"),
+    "SANDOWN": ("Esher", "UK"),
+    "NEWBURY": ("Newbury", "UK"),
+    "CHESTER": ("Chester", "UK"),
+    "HAYDOCK": ("Haydock", "UK"),
+    "KEMPTON PARK": ("Sunbury-on-Thames", "UK"),
+    "KEMPTON": ("Sunbury-on-Thames", "UK"),
+    # --- Major Irish & European Racetracks ---
+    "CURRAGH": ("Kildare", "Ireland"),
+    "THE CURRAGH": ("Kildare", "Ireland"),
+    "LEOPARDSTOWN": ("Dublin", "Ireland"),
+    "LONGCHAMP": ("Paris", "France"),
+    "PARISLONGCHAMP": ("Paris", "France"),
+    "CHANTILLY": ("Chantilly", "France"),
+    "DEAUVILLE": ("Deauville", "France"),
+    "SAINT-CLOUD": ("Saint-Cloud", "France"),
+    # --- Major Asian Racetracks ---
+    "SEOUL": ("Seoul", "South Korea"),
+    "BUSAN": ("Busan", "South Korea"),
+    "JAPAN RACING ASSOCIATION": ("Tokyo", "Japan"),
+    "JRA": ("Tokyo", "Japan"),
+    "TOKYO": ("Tokyo", "Japan"),
+    "KYOTO": ("Kyoto", "Japan"),
+    "HANSHIN": ("Takarazuka", "Japan"),
+    "NAKAYAMA": ("Funabashi", "Japan"),
+    "SHA TIN": ("Sha Tin", "Hong Kong"),
+    "HAPPY VALLEY": ("Happy Valley", "Hong Kong"),
+}
+
+UK_TRACK_KEYWORDS = {
+    "ASCOT", "NEWMARKET", "YORK", "CHELTENHAM", "AINTREE", "EPSOM",
+    "GOODWOOD", "DONCASTER", "SANDOWN", "NEWBURY", "CHESTER", "HAYDOCK", "KEMPTON"
 }
 
 
@@ -92,24 +181,35 @@ def _clean_text(text: str) -> str:
 
 def _resolve_track_and_country(track_title: str, track_href: str) -> Tuple[str, str]:
     t_upper = track_title.upper()
-    for key, (city_state, country) in TRACK_DIRECTORY.items():
-        if key == t_upper or key in t_upper:
-            return city_state, country
-
-    href_match = re.search(r"/by-trackid/([a-z]{3})/", track_href.lower())
+    city_state = ""
     country = "USA"
-    if href_match:
-        c_code = href_match.group(1)
-        if c_code == "can":
-            country = "Canada"
-        elif c_code in ("gbr", "uk"):
-            country = "UK"
-        elif c_code == "jpn":
-            country = "Japan"
-        elif c_code == "kor":
-            country = "South Korea"
 
-    return track_title or "USA", country
+    for key, (cs, ctry) in TRACK_DIRECTORY.items():
+        if key == t_upper or key in t_upper:
+            city_state, country = cs, ctry
+            break
+
+    if not city_state:
+        # Check if title itself contains a UK track name
+        if any(uk_k in t_upper for uk_k in UK_TRACK_KEYWORDS):
+            country = "UK"
+            city_state = track_title
+        else:
+            href_match = re.search(r"/by-trackid/([a-z]{3})/", track_href.lower())
+            if href_match:
+                c_code = href_match.group(1)
+                if c_code == "can":
+                    country = "Canada"
+                elif c_code in ("gbr", "uk"):
+                    country = "UK"
+                elif c_code == "jpn":
+                    country = "Japan"
+                elif c_code == "kor":
+                    country = "South Korea"
+
+            city_state = track_title or "USA"
+
+    return normalize_location(city_state, country)
 
 
 def _parse_bh_date(raw_text: str, default_year: int) -> Optional[date]:
