@@ -15,6 +15,9 @@ import requests
 from bs4 import BeautifulSoup
 
 from schema import CANADIAN_PROVINCES, LivestreamEvent, normalize_location
+from core.utils import setup_console_encoding
+
+setup_console_encoding()
 
 BASE_URL = "https://www.uspolo.org"
 TOURNAMENTS_URL = f"{BASE_URL}/tournaments"

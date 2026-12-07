@@ -16,7 +16,10 @@ import requests
 from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
-from schema import LivestreamEvent, normalize_location
+from schema import LivestreamEvent, normalize_discipline, normalize_location
+from core.utils import setup_console_encoding
+
+setup_console_encoding()
 
 BASE_URL = "https://www.clipmyhorse.tv"
 REQUEST_HEADERS = {
@@ -106,6 +109,8 @@ def determine_discipline(title: str) -> str:
         return "Western"
     if "polo" in t:
         return "Polo"
+    if "dressage" in t:
+        return "English"
     return "English"
 
 

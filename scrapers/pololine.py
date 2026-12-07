@@ -17,6 +17,9 @@ from bs4 import BeautifulSoup
 import dateparser
 
 from schema import LivestreamEvent, normalize_location
+from core.utils import setup_console_encoding
+
+setup_console_encoding()
 
 BASE_URL = "https://www.pololine.tv"
 EVENTS_BASE_URL = f"{BASE_URL}/events/month"

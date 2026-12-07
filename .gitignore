@@ -1,7 +1,28 @@
+# Virtual Environments
 venv/
+.venv/
+env/
+
+# Python Cache & Bytecode
 __pycache__/
-*.pyc
-*.csv
+*.py[cod]
+*$py.class
+
+# PyInstaller Build Artifacts & Packaged Distributions
+build/
+dist/
+*.spec.bak
+
+# Playwright & Browser State
 .playwright/
+browsers/
 .bh_session.json
 bh_debug.png
+
+# Generated Scrape Outputs & Crash Logs
+results/
+crash_log.txt
+
+# Scratch Test Outputs
+test_*.csv
+test_*.docx

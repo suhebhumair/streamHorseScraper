@@ -88,7 +88,42 @@ KNOWN_VENUES: Dict[str, Tuple[str, str]] = {
     "ROYAL PAHANG": ("Pahang", "Malaysia"),
     "QSEC": ("Caboolture, QLD", "Australia"),
     "QSEC, QLD": ("Caboolture, QLD", "Australia"),
+    "YALAMBI": ("Yalambi, Western Australia", "Australia"),
+    "YALAMBI, WESTERN AUSTRALIA": ("Yalambi, Western Australia", "Australia"),
+    "YALAMBI FARM STUD": ("Yalambi, Western Australia", "Australia"),
 }
+
+AUSTRALIAN_STATES = {
+    "WESTERN AUSTRALIA": "Western Australia",
+    "NEW SOUTH WALES": "New South Wales",
+    "VICTORIA": "Victoria",
+    "QUEENSLAND": "Queensland",
+    "SOUTH AUSTRALIA": "South Australia",
+    "TASMANIA": "Tasmania",
+    "NORTHERN TERRITORY": "Northern Territory",
+    "AUSTRALIAN CAPITAL TERRITORY": "Australian Capital Territory",
+}
+
+ALLOWED_DISCIPLINES = {"Polo", "Western", "English", "Racing"}
+
+
+def normalize_discipline(disc: str) -> str:
+    """
+    Normalizes discipline strings strictly to one of the four allowed categories:
+    Polo, Western, English, or Racing.
+    Maps Jumping, Dressage, Eventing, Showing, Vaulting, etc. to English.
+    """
+    d = (disc or "").strip().lower()
+    if not d:
+        return "English"
+    if any(k in d for k in ("racing", "renntag", "galopp", "trot", "stakes")):
+        return "Racing"
+    if "polo" in d:
+        return "Polo"
+    if any(k in d for k in ("western", "reining", "rodeo", "barrel")):
+        return "Western"
+    # All other disciplines (jumping, show jumping, dressage, eventing, showing, hunter, etc.) map to English
+    return "English"
 
 
 def normalize_location(city_state: str, country: str, event_name: str = "") -> Tuple[str, str]:
@@ -98,6 +133,14 @@ def normalize_location(city_state: str, country: str, event_name: str = "") -> T
 
     # 1. Correct known typos: "Upper Malboro" -> "Upper Marlboro"
     loc = re.sub(r"\bUpper\s+Malboro\b", "Upper Marlboro", loc, flags=re.IGNORECASE)
+
+    # 1b. Check Yalambi venue recovery
+    if "YALAMBI" in event_name.upper():
+        if not loc or loc.upper() in ("USA", "UNKNOWN", ""):
+            loc = "Yalambi, Western Australia"
+        if not c or c.upper() in ("USA", "UNKNOWN", ""):
+            c = "Australia"
+        return "Yalambi, Western Australia", "Australia"
 
     loc_upper = loc.upper()
 
@@ -117,6 +160,19 @@ def normalize_location(city_state: str, country: str, event_name: str = "") -> T
 
     if ("ROSARIO" in event_name.upper() or "ESCONDIDA" in event_name.upper()) and c in ("Germany", "USA", ""):
         return "Rosario", "Argentina"
+
+    # Strip trailing country if attached to city_state: e.g. "..., Australia"
+    if re.search(r",\s*Australia$", loc, flags=re.IGNORECASE):
+        loc = re.sub(r",\s*Australia$", "", loc, flags=re.IGNORECASE).strip()
+        c = "Australia"
+        loc_upper = loc.upper()
+
+    # Australian state check
+    for au_state, au_std in AUSTRALIAN_STATES.items():
+        if re.search(rf"\b{re.escape(au_state)}\b", loc_upper):
+            if not c or c.upper() in ("USA", ""):
+                c = "Australia"
+            break
 
     # 4. Clean parenthetical redundant venue/area: "Williamsburg, MI (Traverse City)" -> "Williamsburg, MI"
     paren_match = re.match(r"^([A-Za-z\s\.\,]+,\s*[A-Z]{2})\s*\([^\)]+\)$", loc)
@@ -158,6 +214,16 @@ class LivestreamEvent:
     def __post_init__(self):
         self.event_name = self.event_name.strip().upper()
         self.city_state, self.country = normalize_location(self.city_state, self.country, self.event_name)
+        self.discipline = normalize_discipline(self.discipline)
+
+        # Strip location suffix if accidentally attached to event name
+        if self.city_state:
+            pattern = rf",\s*{re.escape(self.city_state)}\b.*$"
+            self.event_name = re.sub(pattern, "", self.event_name, flags=re.IGNORECASE).strip()
+        if self.country:
+            pattern = rf",\s*{re.escape(self.country)}\b.*$"
+            self.event_name = re.sub(pattern, "", self.event_name, flags=re.IGNORECASE).strip()
+        self.event_name = self.event_name.rstrip(", ").strip().upper()
 
     def format_dates(self) -> str:
         """Formats dates with full month names matching reference standard."""
@@ -176,6 +242,6 @@ class LivestreamEvent:
             "DATES": self.format_dates(),
             "CITY & STATE": self.city_state.strip(),
             "COUNTRY": self.country.strip(),
-            "DISCIPLINE": self.discipline.strip(),
+            "DISCIPLINE": normalize_discipline(self.discipline),
             "EVENT DETAILS": self.event_details.strip(),
         }

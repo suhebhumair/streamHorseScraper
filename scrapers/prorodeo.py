@@ -16,6 +16,9 @@ from bs4 import BeautifulSoup
 from playwright.sync_api import sync_playwright
 
 from schema import LivestreamEvent
+from core.utils import setup_console_encoding
+
+setup_console_encoding()
 
 BASE_URL = "https://prorodeo.com"
 CANONICAL_URL = f"{BASE_URL}/schedule"
@@ -55,13 +58,50 @@ def _parse_rodeo_dates(raw_text: str, default_year: int) -> Tuple[Optional[date]
     if not clean:
         return None, None
 
-    short_range_match = re.search(r"([A-Za-z]+)\s+(\d{1,2})\s*[-–]\s*(\d{1,2})", clean)
-    if short_range_match and " - " not in clean.split(short_range_match.group(1))[-1]:
-        month, d1, d2 = short_range_match.groups()
+    # Pattern A: Full range "Month Day1 - Month Day2" (e.g. "Oct 2 - Oct 4" or "Sep 29 - Oct 2")
+    m_full = re.search(r"^([A-Za-z]+)\s+(\d{1,2})\s*[-–]\s*([A-Za-z]+)\s+(\d{1,2})(?:,?\s*(\d{4}))?$", clean, re.IGNORECASE)
+    if m_full:
+        m1, d1, m2, d2, yr = m_full.groups()
+        y1 = int(yr) if yr else default_year
+        y2 = y1 + 1 if (not yr and m1.upper().startswith("DEC") and m2.upper().startswith("JAN")) else y1
         try:
-            start_d = datetime.strptime(f"{month} {d1} {default_year}", "%b %d %Y").date()
-            end_d = datetime.strptime(f"{month} {d2} {default_year}", "%b %d %Y").date()
-            return start_d, end_d
+            s_date = datetime.strptime(f"{m1[:3].title()} {d1} {y1}", "%b %d %Y").date()
+            e_date = datetime.strptime(f"{m2[:3].title()} {d2} {y2}", "%b %d %Y").date()
+            return s_date, e_date
+        except Exception:
+            pass
+
+    # Pattern B: Short range "Month Day1 - Day2" (e.g. "Oct 2 - 4" or "Sep 29 - 30")
+    m_short = re.search(r"^([A-Za-z]+)\s+(\d{1,2})\s*[-–]\s*(\d{1,2})(?:,?\s*(\d{4}))?$", clean, re.IGNORECASE)
+    if m_short:
+        m1, d1, d2, yr = m_short.groups()
+        y = int(yr) if yr else default_year
+        try:
+            s_date = datetime.strptime(f"{m1[:3].title()} {d1} {y}", "%b %d %Y").date()
+            e_date = datetime.strptime(f"{m1[:3].title()} {d2} {y}", "%b %d %Y").date()
+            return s_date, e_date
+        except Exception:
+            pass
+
+    # Pattern C: Single date "Month Day" (e.g. "Sep 29")
+    m_single = re.search(r"^([A-Za-z]+)\s+(\d{1,2})(?:,?\s*(\d{4}))?$", clean, re.IGNORECASE)
+    if m_single:
+        m1, d1, yr = m_single.groups()
+        y = int(yr) if yr else default_year
+        try:
+            d = datetime.strptime(f"{m1[:3].title()} {d1} {y}", "%b %d %Y").date()
+            return d, d
+        except Exception:
+            pass
+
+    # Pattern D: Explicit dates with separate years (e.g. "May 28, 2027 - May 30, 2027")
+    m_explicit = re.search(r"^([A-Za-z]+)\s+(\d{1,2}),?\s*(\d{4})\s*[-–]\s*([A-Za-z]+)\s+(\d{1,2}),?\s*(\d{4})$", clean, re.IGNORECASE)
+    if m_explicit:
+        m1, d1, y1, m2, d2, y2 = m_explicit.groups()
+        try:
+            s_date = datetime.strptime(f"{m1[:3].title()} {d1} {y1}", "%b %d %Y").date()
+            e_date = datetime.strptime(f"{m2[:3].title()} {d2} {y2}", "%b %d %Y").date()
+            return s_date, e_date
         except Exception:
             pass
 
@@ -69,6 +109,10 @@ def _parse_rodeo_dates(raw_text: str, default_year: int) -> Tuple[Optional[date]
     try:
         if len(parts) >= 2:
             d1 = dateparser.parse(parts[0], settings={"RELATIVE_BASE": datetime(default_year, 1, 1)})
+            # If parts[1] is just a day number like "4"
+            if re.match(r"^\d{1,2}$", parts[1].strip()) and d1:
+                e_date = d1.date().replace(day=int(parts[1].strip()))
+                return d1.date(), e_date
             d2 = dateparser.parse(parts[1], settings={"RELATIVE_BASE": datetime(default_year, 1, 1)})
             if d1 and d2:
                 return d1.date(), d2.date()
@@ -86,6 +130,8 @@ def scrape_prorodeo(window_start: date, window_end: date) -> List[LivestreamEven
     events: List[LivestreamEvent] = []
     seen_records: Set[Tuple[str, date]] = set()
 
+    # Target specific week using ProRodeo's native URL date filtering parameters
+    target_url = f"{CANONICAL_URL}?start={window_start.isoformat()}&end={window_end.isoformat()}"
     html_content = ""
 
     with sync_playwright() as p:
@@ -104,29 +150,18 @@ def scrape_prorodeo(window_start: date, window_end: date) -> List[LivestreamEven
         )
         page = context.new_page()
 
-        print(f"[ProRodeo] Loading {CANONICAL_URL} ...")
-        page.goto(CANONICAL_URL, wait_until="domcontentloaded", timeout=45000)
+        print(f"[ProRodeo] Loading {target_url} ...")
+        page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
 
-        # Wait for the initial schedule cards to load
+        # Wait for Vue client-side hydration to render upcoming/filtered cards
         try:
-            page.wait_for_selector(".sa-rodeos-list-item", timeout=15000)
+            page.wait_for_selector(".sa-common-chip-progress:has-text('Upcoming')", timeout=10000)
         except Exception:
-            pass
-
-        # Iteratively scroll and click 'Load More' until all items load
-        for _ in range(15):
-            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-            page.wait_for_timeout(400)
-
-            load_more = page.locator("button:has-text('Load More'), .v-btn:has-text('Load More')")
-            if load_more.count() > 0 and load_more.first.is_visible():
-                try:
-                    load_more.first.click(force=True, timeout=1500)
-                    page.wait_for_timeout(800)
-                except Exception:
-                    break
-            else:
-                break
+            try:
+                page.wait_for_selector(".sa-rodeos-list-item", timeout=10000)
+            except Exception:
+                pass
+        page.wait_for_timeout(1000)
 
         html_content = page.content()
         browser.close()
@@ -144,12 +179,18 @@ def scrape_prorodeo(window_start: date, window_end: date) -> List[LivestreamEven
         if any(kw in name.upper() for kw in RODEO_EXCLUDE):
             continue
 
+        # Extract year from event profile link if present (e.g. /schedule/2026/... or /result/2026/...)
+        link_tag = card.select_one("a.text-link")
+        href = link_tag.get("href", "") if link_tag else ""
+        year_match = re.search(r"/(?:schedule|result)/(\d{4})/", href)
+        default_year = int(year_match.group(1)) if year_match else window_start.year
+
         date_tag = card.select_one(".sa-rodeos-list-item__content span.secondary--text")
         if not date_tag:
             continue
         raw_date = _clean_text(date_tag.get_text())
 
-        start_d, end_d = _parse_rodeo_dates(raw_date, window_start.year)
+        start_d, end_d = _parse_rodeo_dates(raw_date, default_year)
         if not start_d or not end_d:
             continue
 
@@ -184,8 +225,8 @@ if __name__ == "__main__":
     import csv
     from schema import CSV_COLUMNS
 
-    test_mon = date(2026, 8, 31)
-    test_sun = date(2026, 9, 6)
+    test_mon = date(2026, 9, 28)
+    test_sun = date(2026, 10, 4)
 
     print(f"=== Standalone ProRodeo Test ({test_mon} -> {test_sun}) ===")
     results = scrape_prorodeo(test_mon, test_sun)
@@ -198,4 +239,4 @@ if __name__ == "__main__":
         for ev in results:
             writer.writerow(ev.to_csv_row())
 
-    print(f"[✔] Results written to {test_csv}")
+    print(f"[OK] Results written to {test_csv}")

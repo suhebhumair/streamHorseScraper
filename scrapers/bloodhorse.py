@@ -9,6 +9,7 @@ Scrapes BloodHorse stakes calendar with interactive human verification:
 
 import os
 import re
+import time
 from datetime import date, datetime
 from typing import List, Optional, Set, Tuple
 from urllib.parse import urljoin
@@ -17,6 +18,9 @@ import dateparser
 from playwright.sync_api import sync_playwright
 
 from schema import LivestreamEvent, normalize_location
+from core.utils import setup_console_encoding
+
+setup_console_encoding()
 
 BASE_URL = "https://www.bloodhorse.com"
 URL = f"{BASE_URL}/horse-racing/thoroughbred-racing/stakes-calendar"
@@ -234,53 +238,16 @@ def _parse_bh_date(raw_text: str, default_year: int) -> Optional[date]:
     return d.date() if d else None
 
 
-def scrape_bloodhorse(window_start: date, window_end: date) -> List[LivestreamEvent]:
+def parse_bloodhorse_html(html_content: str, window_start: date, window_end: date) -> List[LivestreamEvent]:
+    """Parses captured BloodHorse stakes calendar HTML into LivestreamEvent items within the target window."""
     events: List[LivestreamEvent] = []
     seen: Set[Tuple[str, date]] = set()
-
-    html_content = ""
-
-    with sync_playwright() as p:
-        # 1. Launch in HEADED mode so you can solve any verification
-        browser = p.chromium.launch(
-            headless=False,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"]
-        )
-
-        context_kwargs = {
-            "viewport": {"width": 1440, "height": 900},
-            "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        }
-        if os.path.exists(SESSION_FILE):
-            context_kwargs["storage_state"] = SESSION_FILE
-
-        context = browser.new_context(**context_kwargs)
-        page = context.new_page()
-
-        print(f"[BloodHorse] Opening browser to {URL} ...")
-        print("[!] Complete the verification in the popup window if prompted.")
-
-        page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-
-        # 2. Wait up to 2 minutes for you to complete the challenge and the table to render
-        try:
-            page.wait_for_selector("table tr", timeout=120000)
-            print("[✔] Table detected! Saving session and capturing HTML...")
-            page.wait_for_timeout(2000)
-            context.storage_state(path=SESSION_FILE)
-            html_content = page.content()
-        except Exception as e:
-            print(f"[!] Timed out waiting for table: {e}")
-            html_content = page.content()
-        finally:
-            browser.close()
 
     if not html_content:
         return events
 
-    # 3. Parse table rows from the captured HTML
     soup = BeautifulSoup(html_content, "html.parser")
-    rows = soup.select("table tbody tr, table tr")
+    rows = soup.select("table.stakes-table tr") or soup.select("table tr")
     print(f"[BloodHorse] Scanned {len(rows)} table rows in DOM.")
 
     current_subhead_date: Optional[date] = None
@@ -312,12 +279,13 @@ def scrape_bloodhorse(window_start: date, window_end: date) -> List[LivestreamEv
 
         city_state, country = _resolve_track_and_country(track_title, track_href)
 
-        # Row date fallback (e.g. <td>Sep 5</td>)
+        # Row date fallback (e.g. <td>Sep 5</td>); inherit year from subheader to handle Dec->Jan rollovers
         event_date: Optional[date] = current_subhead_date
+        year_hint = current_subhead_date.year if current_subhead_date else window_start.year
         tds = row.select("td")
         if len(tds) >= 3:
             cell_date_text = _clean_text(tds[2].get_text())
-            cell_d = _parse_bh_date(cell_date_text, window_start.year)
+            cell_d = _parse_bh_date(cell_date_text, year_hint)
             if cell_d:
                 event_date = cell_d
 
@@ -351,6 +319,74 @@ def scrape_bloodhorse(window_start: date, window_end: date) -> List[LivestreamEv
             print(f"  [+] [BloodHorse] {ev.event_name} | {ev.format_dates()} ({city_state}, {country})")
 
     return events
+
+
+def scrape_bloodhorse(window_start: date, window_end: date) -> List[LivestreamEvent]:
+    html_content = ""
+
+    with sync_playwright() as p:
+        # 1. Launch in HEADED mode so you can solve any verification
+        browser = p.chromium.launch(
+            headless=False,
+            args=["--disable-blink-features=AutomationControlled", "--no-sandbox"]
+        )
+
+        context_kwargs = {"viewport": {"width": 1440, "height": 900}}
+        if os.path.exists(SESSION_FILE):
+            context_kwargs["storage_state"] = SESSION_FILE
+
+        try:
+            context = browser.new_context(**context_kwargs)
+        except Exception:
+            context_kwargs.pop("storage_state", None)
+            context = browser.new_context(**context_kwargs)
+
+        page = context.new_page()
+
+        print(f"[BloodHorse] Opening browser to {URL} ...")
+        print("[!] Complete the verification in the popup window if prompted.")
+
+        try:
+            page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+
+            # 2. Poll up to 2 minutes so Incapsula redirects/reloads don't abort wait_for_selector
+            deadline = time.monotonic() + 120.0
+            found = False
+            while time.monotonic() < deadline:
+                if page.is_closed():
+                    break
+                try:
+                    if page.locator("table.stakes-table td.race-name, table td.race-name").count() > 0:
+                        found = True
+                        break
+                except Exception:
+                    # Navigation / execution context reset during verification redirect; keep polling
+                    pass
+                try:
+                    page.wait_for_timeout(500)
+                except Exception:
+                    time.sleep(0.5)
+
+            if found:
+                print("[✔] Table detected! Saving session and capturing HTML...")
+                page.wait_for_timeout(1500)
+                context.storage_state(path=SESSION_FILE)
+            else:
+                print("[!] Timed out waiting for stakes table.")
+
+            if not page.is_closed():
+                html_content = page.content()
+        except Exception as e:
+            print(f"[!] Error during BloodHorse browser capture: {e}")
+            try:
+                if not page.is_closed():
+                    html_content = page.content()
+            except Exception:
+                pass
+        finally:
+            browser.close()
+
+    return parse_bloodhorse_html(html_content, window_start, window_end)
 
 
 if __name__ == "__main__":
