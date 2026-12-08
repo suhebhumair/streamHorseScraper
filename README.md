@@ -35,7 +35,7 @@ If you have never used GitHub before, don't worry—you **do not** need to touch
 ### Step 3: Launch the App
 1. Open the extracted folder and double-click **`livestream_scraper.exe`**.
 2. **If Windows shows a blue "Windows protected your PC" popup:**
-   - Because this is a private, custom-built app without a paid Microsoft publisher certificate, Windows Defender SmartScreen may ask before running it the first time.
+   - Because this is a custom-built app without a paid Microsoft publisher certificate, Windows Defender SmartScreen may ask before running it the first time.
    - Click **More info**, then click **Run anyway**.
 
 ### Step 4: How to Use the App
